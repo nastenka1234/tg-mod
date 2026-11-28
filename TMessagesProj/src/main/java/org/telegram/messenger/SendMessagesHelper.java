@@ -8325,6 +8325,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             newMsgObj.local_id = newMsgObj.id = res.id;
                             newMsgObj.date = res.date;
                             newMsgObj.entities = res.entities;
+                            JojoEmoji.restore(newMsgObj);
                             newMsgObj.out = res.out;
                             if ((res.flags & 33554432) != 0) {
                                 newMsgObj.ttl_period = res.ttl_period;
