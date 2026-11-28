@@ -1474,7 +1474,7 @@ public class LocaleController {
         if (value == null) {
             return "LOC_ERR:" + key;
         }
-        return value;
+        return JojoConfig.brand(value);
     }
 
     public static String getServerString(String key) {
