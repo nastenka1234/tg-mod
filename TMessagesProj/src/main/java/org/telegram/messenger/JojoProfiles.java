@@ -39,6 +39,8 @@ public class JojoProfiles {
         int nameColor = -1;
         long iconEmojiId;
         long statusEmojiId;
+        int profileColor = -1;
+        long profileEmojiId;
         String gifts = "[]";
     }
 
@@ -76,6 +78,8 @@ public class JojoProfiles {
                 p.nameColor = j.optInt("c", -1);
                 p.iconEmojiId = j.optLong("i", 0);
                 p.statusEmojiId = j.optLong("s", 0);
+                p.profileColor = j.optInt("pc", -1);
+                p.profileEmojiId = j.optLong("pi", 0);
                 p.gifts = j.optString("g", "[]");
                 e.p = p;
                 cache.put(Long.parseLong(k), e);
@@ -95,6 +99,8 @@ public class JojoProfiles {
                     j.put("c", p.nameColor);
                     j.put("i", p.iconEmojiId);
                     j.put("s", p.statusEmojiId);
+                    j.put("pc", p.profileColor);
+                    j.put("pi", p.profileEmojiId);
                     j.put("g", p.gifts);
                     o.put(String.valueOf(en.getKey()), j);
                 }
@@ -142,6 +148,23 @@ public class JojoProfiles {
                 changed = true;
             }
             u.flags2 |= 256;
+        }
+        if (p.profileColor >= 0) {
+            if (!(u.profile_color instanceof TLRPC.TL_peerColor)) {
+                u.profile_color = new TLRPC.TL_peerColor();
+                changed = true;
+            }
+            if ((u.profile_color.flags & 1) == 0 || u.profile_color.color != p.profileColor) {
+                u.profile_color.flags |= 1;
+                u.profile_color.color = p.profileColor;
+                changed = true;
+            }
+            if (p.profileEmojiId != 0 && ((u.profile_color.flags & 2) == 0 || u.profile_color.background_emoji_id != p.profileEmojiId)) {
+                u.profile_color.flags |= 2;
+                u.profile_color.background_emoji_id = p.profileEmojiId;
+                changed = true;
+            }
+            u.flags2 |= 512;
         }
         if (p.statusEmojiId != 0) {
             long cur = 0;
@@ -214,6 +237,8 @@ public class JojoProfiles {
                     p.nameColor = j.isNull("nameColor") ? -1 : j.optInt("nameColor", -1);
                     p.iconEmojiId = parseId(j.opt("iconEmojiId"));
                     p.statusEmojiId = parseId(j.opt("statusEmojiId"));
+                    p.profileColor = j.isNull("profileColor") ? -1 : j.optInt("profileColor", -1);
+                    p.profileEmojiId = parseId(j.opt("profileEmojiId"));
                     JSONArray g = j.optJSONArray("gifts");
                     p.gifts = g != null ? g.toString() : "[]";
                     e.p = p;
@@ -284,6 +309,8 @@ public class JojoProfiles {
             p.nameColor = e.p.nameColor;
             p.iconEmojiId = e.p.iconEmojiId;
             p.statusEmojiId = e.p.statusEmojiId;
+            p.profileColor = e.p.profileColor;
+            p.profileEmojiId = e.p.profileEmojiId;
             p.gifts = e.p.gifts;
         }
         return p;
@@ -295,9 +322,13 @@ public class JojoProfiles {
             if (me == null || !JojoConfig.enabled()) return;
             load();
             Profile p = mine(me.id);
-            if (me.color instanceof TLRPC.TL_peerColor && (me.color.flags & 1) != 0) {
-                p.nameColor = me.color.color;
+            if (me.color instanceof TLRPC.TL_peerColor) {
+                p.nameColor = (me.color.flags & 1) != 0 ? me.color.color : -1;
                 p.iconEmojiId = (me.color.flags & 2) != 0 ? me.color.background_emoji_id : 0;
+            }
+            if (me.profile_color instanceof TLRPC.TL_peerColor) {
+                p.profileColor = (me.profile_color.flags & 1) != 0 ? me.profile_color.color : -1;
+                p.profileEmojiId = (me.profile_color.flags & 2) != 0 ? me.profile_color.background_emoji_id : 0;
             }
             store(account, me.id, p);
         } catch (Throwable ignore) {
@@ -356,6 +387,8 @@ public class JojoProfiles {
             o.put("nameColor", p.nameColor >= 0 ? p.nameColor : JSONObject.NULL);
             o.put("iconEmojiId", p.iconEmojiId != 0 ? String.valueOf(p.iconEmojiId) : JSONObject.NULL);
             o.put("statusEmojiId", p.statusEmojiId != 0 ? String.valueOf(p.statusEmojiId) : JSONObject.NULL);
+            o.put("profileColor", p.profileColor >= 0 ? p.profileColor : JSONObject.NULL);
+            o.put("profileEmojiId", p.profileEmojiId != 0 ? String.valueOf(p.profileEmojiId) : JSONObject.NULL);
             o.put("gifts", new JSONArray(p.gifts));
             final int[] code = new int[1];
             final String[] reply = new String[1];
