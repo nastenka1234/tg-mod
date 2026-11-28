@@ -2075,6 +2075,7 @@ public class MessageObject {
 
         currentAccount = accountNum;
         messageOwner = message;
+        JojoEmoji.restore(message);
         replyMessageObject = replyToMessage;
         eventId = eid;
         wasUnread = !messageOwner.out && messageOwner.unread;
