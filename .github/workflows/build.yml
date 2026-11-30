@@ -57,10 +57,12 @@ jobs:
           echo "org.gradle.daemon=false" >> ~/.gradle/gradle.properties
           echo "org.gradle.parallel=true" >> ~/.gradle/gradle.properties
       - name: Preflight (dry run, no compile)
+        if: ${{ inputs.compile_only }}
         run: |
           chmod +x gradlew
           ./gradlew :TMessagesProj_App:assembleAfatRelease --dry-run --no-daemon --console=plain
       - name: Compile check (resources + java, fails fast and prints errors)
+        if: ${{ inputs.compile_only }}
         run: |
           set -o pipefail
           ./gradlew :TMessagesProj_App:compileAfatReleaseJavaWithJavac --no-daemon --console=plain -Pandroid.injected.testOnly=false 2>&1 | tee check.log || {
