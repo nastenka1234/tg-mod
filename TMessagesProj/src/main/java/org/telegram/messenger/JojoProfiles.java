@@ -31,8 +31,8 @@ import java.util.concurrent.Executors;
  */
 public class JojoProfiles {
 
-    private static final long POSITIVE_TTL = 10 * 60 * 1000L;
-    private static final long NEGATIVE_TTL = 30 * 60 * 1000L;
+    private static final long POSITIVE_TTL = 3 * 60 * 1000L;
+    private static final long NEGATIVE_TTL = 5 * 60 * 1000L;
     private static final int BATCH = 40;
 
     private static class Profile {
@@ -116,6 +116,15 @@ public class JojoProfiles {
             if (user == null || user.id <= 0 || !JojoConfig.enabled()) return;
             load();
             applyTo(user);
+            if (user.id == UserConfig.getInstance(account).getClientUserId()) {
+                boolean first;
+                synchronized (syncedThisSession) {
+                    first = syncedThisSession.add(user.id);
+                }
+                if (first && cache.get(user.id) != null && cache.get(user.id).p != null) {
+                    scheduleSave(account, user.id, 5000, true);
+                }
+            }
             if (user.bot || user.deleted || user.id == 777000) return;
             Entry e = cache.get(user.id);
             long ttl = e != null && e.p == null ? NEGATIVE_TTL : POSITIVE_TTL;
@@ -220,15 +229,20 @@ public class JojoProfiles {
                 if (i > 0) sb.append(',');
                 sb.append(ids.get(i));
             }
-            String body = http("GET", "/batch?ids=" + sb, null, null);
-            if (body == null) {
+            int[] fc = new int[1];
+            String[] fr = new String[1];
+            httpFull("GET", "/batch?ids=" + sb, null, null, fc, fr);
+            if (fc[0] != 200 || fr[0] == null) {
                 failUntil = System.currentTimeMillis() + 60 * 1000L;
+                toast("JojoGram: can't reach profile server (" + (fc[0] == -1 ? fr[0] : "HTTP " + fc[0]) + ")", 5 * 60 * 1000L);
                 return;
             }
+            String body = fr[0];
             JSONObject all = new JSONObject(body);
             final ArrayList<Long> changedIds = new ArrayList<>();
             long now = System.currentTimeMillis();
             for (Long id : ids) {
+                if (isDirty(id)) continue; // my own change is not on the server yet: never overwrite it
                 JSONObject j = all.optJSONObject(String.valueOf(id));
                 Entry e = new Entry();
                 e.at = now;
@@ -360,13 +374,49 @@ public class JojoProfiles {
         e.p = p;
         e.at = System.currentTimeMillis();
         cache.put(id, e);
+        setDirty(id, true);
         persist();
-        scheduleSave(account, id, 1500);
+        scheduleSave(account, id, 1500, false);
+    }
+
+    private static boolean isDirty(long id) {
+        try {
+            return prefs().getBoolean("dirty_" + id, false);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void setDirty(long id, boolean v) {
+        try {
+            prefs().edit().putBoolean("dirty_" + id, v).apply();
+        } catch (Throwable ignore) {
+        }
     }
 
     private static final Set<Long> saving = new HashSet<>();
+    private static final Set<Long> syncedThisSession = new HashSet<>();
+    private static long lastToastAt;
+    private static long lastVerifyAt;
+    private static int verifyTries;
+
+    private static void toast(final String msg, long minGapMs) {
+        long now = System.currentTimeMillis();
+        if (now - lastToastAt < minGapMs) return;
+        lastToastAt = now;
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                Toast.makeText(ApplicationLoader.applicationContext, msg, Toast.LENGTH_LONG).show();
+            } catch (Throwable ignore) {
+            }
+        });
+    }
 
     private static void scheduleSave(int account, long id, long delay) {
+        scheduleSave(account, id, delay, false);
+    }
+
+    private static void scheduleSave(int account, long id, long delay, boolean quiet) {
         synchronized (saving) {
             if (!saving.add(id)) return; // a save is already queued, it will send the latest data
         }
@@ -374,11 +424,11 @@ public class JojoProfiles {
             synchronized (saving) {
                 saving.remove(id);
             }
-            save(account, id);
+            save(account, id, quiet);
         }), delay);
     }
 
-    private static void save(int account, long id) {
+    private static void save(int account, long id, boolean quiet) {
         try {
             Entry e = cache.get(id);
             if (e == null || e.p == null) return;
@@ -392,32 +442,73 @@ public class JojoProfiles {
             o.put("gifts", new JSONArray(p.gifts));
             final int[] code = new int[1];
             final String[] reply = new String[1];
-            String res = httpFull("POST", "/p/" + id, o.toString(), token(id), code, reply);
-            if (code[0] == 200) return;
+            httpFull("POST", "/p/" + id, o.toString(), token(id), code, reply);
             String err = reply[0] == null ? "" : reply[0];
-            if (code[0] == 403 && err.contains("not_verified")) {
-                AndroidUtilities.runOnUIThread(() -> verifyHint(id));
-            } else if (code[0] == 403 && (err.contains("banned") || err.contains("suspended"))) {
-                AndroidUtilities.runOnUIThread(() -> Toast.makeText(ApplicationLoader.applicationContext,
-                        "JojoGram: your account is restricted", Toast.LENGTH_LONG).show());
-            } else if (code[0] == 429 || code[0] == -1 || code[0] >= 500) {
-                scheduleSave(account, id, 65 * 1000L); // try again later
+            if (code[0] == 200) {
+                verifyTries = 0;
+                setDirty(id, false);
+                if (!quiet) toast("JojoGram: profile saved \u2713", 0);
+                return;
             }
-        } catch (Throwable ignore) {
+            if (code[0] == 403 && err.contains("not_verified")) {
+                if (verifyTries < 4) {
+                    verifyTries++;
+                    AndroidUtilities.runOnUIThread(() -> autoVerify(account, id));
+                    scheduleSave(account, id, 9000, quiet); // try again after the bot got our /start
+                } else {
+                    toast("JojoGram: verification failed. Open @" + JojoConfig.BOT_USERNAME + " and press START", 20000);
+                }
+            } else if (code[0] == 403 && (err.contains("banned") || err.contains("suspended"))) {
+                toast("JojoGram: your account is restricted", 20000);
+            } else if (code[0] == 429 || code[0] == -1 || code[0] >= 500) {
+                toast("JojoGram: can't reach profile server (" + (code[0] == -1 ? err : "HTTP " + code[0]) + "), will retry", 30000);
+                scheduleSave(account, id, 65 * 1000L, quiet);
+            } else {
+                toast("JojoGram: save failed (HTTP " + code[0] + " " + err + ")", 20000);
+            }
+        } catch (Throwable t) {
+            toast("JojoGram: save error " + t.getClass().getSimpleName(), 20000);
         }
     }
 
-    private static void verifyHint(long id) {
-        if (verifyHintShown) return;
-        verifyHintShown = true;
-        Context c = ApplicationLoader.applicationContext;
-        if (JojoConfig.BOT_USERNAME == null || JojoConfig.BOT_USERNAME.isEmpty()) {
-            Toast.makeText(c, "JojoGram: verification bot is not configured", Toast.LENGTH_LONG).show();
+    /** Sends "/start TOKEN" to the verification bot from the logged-in account, so the user never has to do it by hand. */
+    private static void autoVerify(int account, long id) {
+        long now = System.currentTimeMillis();
+        if (now - lastVerifyAt < 5000) return;
+        lastVerifyAt = now;
+        final String bot = JojoConfig.BOT_USERNAME;
+        if (bot == null || bot.isEmpty()) {
+            toast("JojoGram: verification bot is not configured", 60000);
             return;
         }
-        Toast.makeText(c, "JojoGram: press START in the bot to verify your account", Toast.LENGTH_LONG).show();
+        final String tok = token(id);
         try {
-            Browser.openUrl(c, "https://t.me/" + JojoConfig.BOT_USERNAME + "?start=" + token(id));
+            MessagesController.getInstance(account).getUserNameResolver().resolve(bot, resolved -> {
+                if (resolved == null || resolved == 0) {
+                    AndroidUtilities.runOnUIThread(() -> openBotLink(id));
+                    return;
+                }
+                final long peer = resolved;
+                AndroidUtilities.runOnUIThread(() -> {
+                    try {
+                        SendMessagesHelper.getInstance(account).sendMessage(SendMessagesHelper.SendMessageParams.of("/start " + tok, peer));
+                    } catch (Throwable t) {
+                        openBotLink(id);
+                    }
+                });
+            });
+        } catch (Throwable t) {
+            openBotLink(id);
+        }
+    }
+
+    private static boolean verifyLinkOpened;
+
+    private static void openBotLink(long id) {
+        if (verifyLinkOpened) return;
+        verifyLinkOpened = true;
+        try {
+            Browser.openUrl(ApplicationLoader.applicationContext, "https://t.me/" + JojoConfig.BOT_USERNAME + "?start=" + token(id));
         } catch (Throwable ignore) {
         }
     }
@@ -460,6 +551,7 @@ public class JojoProfiles {
             reply[0] = sb.toString();
             return reply[0];
         } catch (Throwable t) {
+            reply[0] = t.getClass().getSimpleName() + (t.getMessage() != null ? ": " + t.getMessage() : "");
             return null;
         } finally {
             if (c != null) c.disconnect();
